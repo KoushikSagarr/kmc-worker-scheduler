@@ -1,0 +1,62 @@
+name: KMC Production Worker Cron
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kmc-production-worker-cron
+  cancel-in-progress: false
+
+jobs:
+  trigger-worker:
+    name: Trigger KMC Worker Batch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Invoke Production Worker Cron Endpoint
+        env:
+          KMC_WORKER_CRON_SECRET: ${{ secrets.KMC_WORKER_CRON_SECRET }}
+          WORKER_URL: https://kiwimedconnectglobal.vercel.app/api/internal/cron/worker
+        run: |
+          set -euo pipefail
+
+          if [ -z "${KMC_WORKER_CRON_SECRET}" ]; then
+            echo "Error: KMC_WORKER_CRON_SECRET repository secret is not configured." >&2
+            exit 1
+          fi
+
+          response=$(curl --silent --show-error --max-time 60 \
+            -X POST "${WORKER_URL}" \
+            -H "Authorization: Bearer ${KMC_WORKER_CRON_SECRET}" \
+            -H "Accept: application/json" \
+            --write-out "\n%{http_code}")
+
+          http_code=$(printf '%s\n' "${response}" | tail -n 1)
+          body=$(printf '%s\n' "${response}" | sed '$d')
+
+          echo "Worker HTTP status: ${http_code}"
+          if [ "${http_code}" -lt 200 ] || [ "${http_code}" -ge 300 ]; then
+            echo "Worker request failed with HTTP ${http_code}." >&2
+            exit 1
+          fi
+
+          node -e '
+            let ok = false;
+            try {
+              const data = JSON.parse(process.argv[1]);
+              ok = data?.ok === true;
+            } catch {
+              ok = false;
+            }
+            if (!ok) {
+              console.error("Worker reported unsuccessful execution.");
+              process.exit(1);
+            }
+            console.log("Worker batch completed successfully.");
+          ' "${body}"
